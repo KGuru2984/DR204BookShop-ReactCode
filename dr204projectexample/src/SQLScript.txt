@@ -1,0 +1,242 @@
+CREATE TABLE `user_registration_details` (
+   `userid` int NOT NULL AUTO_INCREMENT,
+   `username` varchar(255) NOT NULL,
+   `useremail` varchar(100) NOT NULL,
+   `userpassword` varchar(255) NOT NULL,
+   `usertype` int DEFAULT NULL,
+   `email_sent` enum('Y','N','P') DEFAULT 'P',
+   `account_status` enum('AV','NV','TL','EX','PL') DEFAULT 'NV',
+   `invalid_count` int DEFAULT '0',
+   `flag` enum('Y','N','X') DEFAULT 'Y',
+   `createdate` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+   `modifydate` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+   `last_login_dt` timestamp NULL DEFAULT NULL,
+   PRIMARY KEY (`userid`),
+   KEY `usertype_fk` (`usertype`),
+   CONSTRAINT `usertype_fk` FOREIGN KEY (`usertype`) REFERENCES `rolemaster` (`roleid`)
+ );
+
+ CREATE TABLE `user_account_status_log` (
+   `logid` int NOT NULL AUTO_INCREMENT,
+   `userid` int DEFAULT NULL,
+   `old_status` varchar(10) DEFAULT NULL,
+   `new_status` varchar(10) DEFAULT NULL,
+   `flag` varchar(1) DEFAULT 'Y',
+   `createdt` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+   `modifydt` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+   PRIMARY KEY (`logid`),
+   KEY `user_account_log_fk` (`userid`),
+   CONSTRAINT `user_account_log_fk` FOREIGN KEY (`userid`) REFERENCES `user_registration_details` (`userid`)
+ );
+
+ CREATE TABLE `otp_details` (
+   `otpid` int NOT NULL AUTO_INCREMENT,
+   `userid` int DEFAULT NULL,
+   `otpvalue` decimal(6,0) DEFAULT NULL,
+   `flag` enum('Y','N') DEFAULT 'Y',
+   `createdate` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+   `modifydate` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+   PRIMARY KEY (`otpid`),
+   KEY `userid_fk` (`userid`),
+   CONSTRAINT `userid_fk` FOREIGN KEY (`userid`) REFERENCES `user_registration_details` (`userid`)
+ );
+
+ CREATE TABLE `invalid_login_details` (
+   `invalidattemptid` int NOT NULL AUTO_INCREMENT,
+   `userid` int DEFAULT NULL,
+   `flag` enum('Y','N','X') DEFAULT 'Y',
+   `createdate` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+   `modifydate` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+   PRIMARY KEY (`invalidattemptid`),
+   KEY `invalid_userid_fk` (`userid`),
+   CONSTRAINT `invalid_userid_fk` FOREIGN KEY (`userid`) REFERENCES `user_registration_details` (`userid`)
+ );
+
+ CREATE TABLE `email_sent_log_details` (
+   `logid` int NOT NULL AUTO_INCREMENT,
+   `userid` int DEFAULT NULL,
+   `log_message` varchar(3000) DEFAULT NULL,
+   `flag` varchar(1) DEFAULT 'Y',
+   `createdate` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+   `modifydate` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+   PRIMARY KEY (`logid`),
+   KEY `userid_pk_email` (`userid`),
+   CONSTRAINT `userid_pk_email` FOREIGN KEY (`userid`) REFERENCES `user_registration_details` (`userid`)
+ );
+
+delimiter //
+CREATE PROCEDURE `new_registration`(
+IN p_username varchar(500),
+IN p_useremail varchar(100),
+IN p_userpassword varchar(50),
+IN p_usertype int,
+OUT p_message varchar(5000)
+)
+begin
+declare v_userid int;
+    declare v_otp int;
+    declare v_user_exist int;
+   
+    select count(*) into v_user_exist  from user_registration_details where flag <> 'X' and useremail=p_useremail;
+    if v_user_exist = 0 then
+insert into user_registration_details(username,useremail,userpassword,usertype)
+values(p_username,p_useremail,TO_BASE64(aes_encrypt(p_userpassword,'secretdr204')),p_usertype);
+       
+        set v_userid=last_insert_id();
+set v_otp=floor(100000+rand()*900000);
+   
+insert into otp_details(userid,otpvalue) values(v_userid,v_otp);
+        set p_message = concat('You have registered successfully!|',p_username,'|',p_useremail,'|',v_otp,'|',v_userid);
+    else
+set p_message=concat(p_useremail,' email id already exist!');
+    end if;    
+end //
+delimiter ;
+
+delimiter //
+CREATE PROCEDURE `ValidateUser`(IN p_useremail varchar(100), IN p_userpassword varchar(100), OUT p_message varchar(5000))
+begin
+declare v_validlogin int;
+declare v_validpassword int;
+declare v_accountstatus varchar(10);
+declare v_invalid_count int;
+declare v_username varchar(2000);
+declare v_usertype int;
+select count(*) into v_validlogin from user_registration_details where flag='Y' and useremail=p_useremail;
+
+if v_validlogin >0 then
+	select count(*) into v_validpassword from user_registration_details where flag='Y' and useremail=p_useremail and cast(AES_DECRYPT(FROM_BASE64(userpassword), 'secretdr204') as char)=p_userpassword;
+	if v_validpassword >0 then
+        select account_status into v_accountstatus from user_registration_details where flag='Y' and useremail=p_useremail;
+        
+        update user_registration_details set invalid_count=0 where flag='Y' and useremail=p_useremail;
+        if v_accountstatus='AV' then
+			-- update user_registration_details set invalid_count=0 where flag='Y' and useremail=p_useremail;
+            select username into v_username from user_registration_details where flag='Y' and useremail=p_useremail;
+            select usertype into v_usertype from user_registration_details where flag='Y' and useremail=p_useremail;
+			set p_message=concat('AV:','You have login Successfully!#',v_username,'#',v_usertype);
+        elseif v_accountstatus='TL' then
+			set p_message=concat('TL:','Your Account has been Temporary locked!');
+		elseif v_accountstatus='EX' then
+			set p_message=concat('EX:','Your account has been expired!');
+		elseif v_accountstatus='NV' then
+			set p_message=concat('NV:','Your Email Verification is pending!');
+		else
+			set p_message=concat('UE','Unknown Error');
+		end if;
+    else
+		update user_registration_details set invalid_count=invalid_count+1 where flag='Y' and useremail=p_useremail;
+		select invalid_count into v_invalid_count from user_registration_details where flag='Y' and useremail=p_useremail;
+		if v_invalid_count >= 3 then
+			set p_message=concat('TL:','Your Account has been Temporary locked!');
+		else
+			set p_message='IP:Invalid Password!';
+		end if;
+    end if;
+else
+set p_message='Invalid User! Account Not found!';
+end if;
+end //
+delimiter ;
+
+delimiter //
+CREATE PROCEDURE `regenerate_otp`(IN p_useremail varchar(100),OUT p_message varchar(5000))
+begin
+		declare v_otp int;
+		declare v_userid int;
+		declare v_username varchar(500);
+		set v_otp=floor(100000+rand()*900000);
+		select userid,username into v_userid, v_username from user_registration_details where useremail=p_useremail and flag='Y';
+		update otp_details set flag='N' where flag='Y' and userid=v_userid;
+        insert into otp_details(userid,otpvalue) values(v_userid,v_otp);
+		set p_message=concat(v_username,':',v_otp);
+	end //
+    delimiter ;
+
+delimiter //
+    CREATE PROCEDURE `otpverify`(IN p_useremail varchar(100), IN p_otpvalue int, OUT p_message varchar(5000))
+begin
+	declare v_otpstatus int;
+    declare v_userid int;
+    
+    select userid into v_userid from user_registration_details where useremail=p_useremail and flag='Y';
+	select count(*) into v_otpstatus from otp_details where userid=v_userid and otpvalue=p_otpvalue and flag='Y';
+    
+    if v_otpstatus>0 then
+    update user_registration_details set account_status='AV' where userid=v_userid;
+    set p_message='Sucess:OTP Verified!';
+    else
+    set p_message='Error:OTP Verification Failed!';
+    end if;
+end //
+delimiter ;
+
+delimiter //
+CREATE PROCEDURE `getallusers`()
+begin
+select * from viewuserdetails;
+end //
+delimiter ;
+
+delimiter //
+CREATE PROCEDURE `add_log_email_details`(IN p_userid int,IN p_message varchar(3000),IN p_email_status varchar(1))
+begin
+    insert into email_sent_log_details(userid,log_message) values(p_userid,p_message);
+    update user_registration_details set email_sent=p_email_status where userid=p_userid and flag='Y';
+    end //
+delimiter ;
+
+
+CREATE 
+    
+VIEW `bookshop`.`viewuserdetails` AS
+    SELECT 
+        `userd`.`userid` AS `userid`,
+        `userd`.`username` AS `username`,
+        `userd`.`useremail` AS `useremail`,
+        (CASE `userd`.`email_sent`
+            WHEN 'Y' THEN 'Yes'
+            WHEN 'N' THEN 'No'
+            WHEN 'P' THEN 'Pending'
+        END) AS `emailstatus`,
+        `roled`.`rolename` AS `rolename`,
+        (CASE `userd`.`account_status`
+            WHEN 'AV' THEN 'Account Verified'
+            WHEN 'NV' THEN 'Account Not Verified'
+            WHEN 'TL' THEN 'Account Temporary Locked'
+            WHEN 'EX' THEN 'Account Expired'
+            WHEN 'PL' THEN 'Account Permanently Locked'
+        END) AS `accountstatus`,
+        IFNULL(`userd`.`last_login_dt`, 'N/A') AS `lastlogindate`
+    FROM
+        (`bookshop`.`user_registration_details` `userd`
+        JOIN `bookshop`.`rolemaster` `roled`)
+    WHERE
+        ((`userd`.`usertype` = `roled`.`roleid`)
+            AND (`userd`.`flag` IN ('Y' , 'N'))
+            AND (`roled`.`flag` IN ('Y' , 'N')));
+
+delimiter //
+CREATE EVENT ev_unlock_accounts
+ON SCHEDULE EVERY 5 MINUTE
+DO
+BEGIN
+update user_registration_details u
+set account_status =(select old_status from user_account_status_log b where u.userid=b.userid and b.flag='Y'),
+invalid_count=0
+where exists (select 'x' from user_account_status_log b where u.userid=b.userid and b.flag='Y') and account_status='TL';
+
+update user_account_status_log l set flag='N' where exists (select 'x' from user_registration_details u where u.userid=l.userid and flag='Y' and account_status<>'TL') and flag='Y';
+
+END//
+delimiter ;
+
+
+SET GLOBAL event_scheduler = ON;
+CREATE EVENT IF NOT EXISTS expire_old_otps
+ON SCHEDULE EVERY 1 MINUTE
+DO
+  UPDATE otp_details
+  SET flag = 'N'
+  WHERE flag = 'Y'
+    AND createdate <= NOW() - INTERVAL 2 MINUTE;
